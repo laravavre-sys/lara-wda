@@ -42,7 +42,8 @@ static BOOL FBMediaPermissionPending = NO;
     return FBResponseWithObject(FBMediaResult(NO, @"unsupportedType", @"Allowed: jpg jpeg png heic mp4 mov."));
   }
   if (FBMediaJobs == nil) FBMediaJobs = [NSMutableDictionary dictionary];
-  NSDictionary *existing = FBMediaJobs[name];
+  NSDictionary *existing;
+  @synchronized (FBMediaJobs) { existing = FBMediaJobs[name]; }
   if (existing != nil) return FBResponseWithObject(existing);
 
   NSFileManager *fm = NSFileManager.defaultManager;
@@ -78,29 +79,31 @@ static BOOL FBMediaPermissionPending = NO;
     return FBResponseWithObject(FBMediaResult(NO, @"unauthorized", @"Unexpected Photos authorization state."));
   }
 
-  FBMediaJobs[name] = FBMediaResult(NO, @"saving", nil);
+  @synchronized (FBMediaJobs) { FBMediaJobs[name] = FBMediaResult(NO, @"saving", nil); }
   BOOL isVideo = [@[@"mp4", @"mov"] containsObject:ext];
   [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
     PHAssetCreationRequest *creation = [PHAssetCreationRequest creationRequestForAsset];
     [creation addResourceWithType:isVideo ? PHAssetResourceTypeVideo : PHAssetResourceTypePhoto
                          fileURL:file options:nil];
   } completionHandler:^(BOOL success, NSError *error) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (!success) {
-        FBMediaJobs[name] = FBMediaResult(NO, @"saveFailed", error.localizedDescription ?: @"Photos rejected the media.");
-        return;
-      }
+    // Runs on a Photos background queue. The route handler itself runs inside a main-queue block,
+    // so a dispatch_async(main) here could only run after the 25 s spin below timed out. Record the
+    // result directly (under a lock) so the spinner sees it as soon as Photos finishes.
+    NSDictionary *result;
+    if (!success) {
+      result = FBMediaResult(NO, @"saveFailed", error.localizedDescription ?: @"Photos rejected the media.");
+    } else {
       NSError *removeError = nil;
-      BOOL removed = [fm removeItemAtURL:file error:&removeError];
-      FBMediaJobs[name] = FBMediaResult(YES, removed ? @"saved" : @"savedCleanupFailed",
-                                      removed ? nil : removeError.localizedDescription);
-    });
+      BOOL removed = [[NSFileManager new] removeItemAtURL:file error:&removeError];
+      result = FBMediaResult(YES, removed ? @"saved" : @"savedCleanupFailed",
+                             removed ? nil : removeError.localizedDescription);
+    }
+    @synchronized (FBMediaJobs) { FBMediaJobs[name] = result; }
   }];
-  // Pump the run loop instead of blocking the main queue used by Photos/UI.
   // A slow import stays in flight; repeat calls return its state, never import twice.
   [[[FBRunLoopSpinner new] timeout:25] spinUntilTrue:^BOOL{
-    return ![FBMediaJobs[name][@"status"] isEqual:@"saving"];
+    @synchronized (FBMediaJobs) { return ![FBMediaJobs[name][@"status"] isEqual:@"saving"]; }
   }];
-  return FBResponseWithObject(FBMediaJobs[name]);
+  @synchronized (FBMediaJobs) { return FBResponseWithObject(FBMediaJobs[name]); }
 }
 @end
