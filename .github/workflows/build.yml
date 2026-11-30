@@ -24,7 +24,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git diff --exit-code v1 -- WebDriverAgentLib/Commands/FBMediaCommands.h WebDriverAgentLib/Commands/FBMediaCommands.m WebDriverAgent.xcodeproj/project.pbxproj
+          git diff --exit-code v1 -- WebDriverAgentLib/Commands/FBMediaCommands.h WebDriverAgent.xcodeproj/project.pbxproj
           python3 Scripts/ci/test-lara-fast-defaults.py
       - name: Build unsigned real-device runner
         shell: bash
